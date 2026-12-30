@@ -82,16 +82,16 @@
         },
         {
             "name": "jauhar/jtech",
-            "version": "v1.0.3",
+            "version": "v1.1.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/jauhar-software/jtech-php.git",
-                "reference": "a56ce174fa1fbc489e3cb1ef6106882bdccb009f"
+                "reference": "c24047bbedcad751eac06ce0bfc879ec9b7b718d"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/jauhar-software/jtech-php/zipball/a56ce174fa1fbc489e3cb1ef6106882bdccb009f",
-                "reference": "a56ce174fa1fbc489e3cb1ef6106882bdccb009f",
+                "url": "https://api.github.com/repos/jauhar-software/jtech-php/zipball/c24047bbedcad751eac06ce0bfc879ec9b7b718d",
+                "reference": "c24047bbedcad751eac06ce0bfc879ec9b7b718d",
                 "shasum": ""
             },
             "require": {
@@ -124,9 +124,9 @@
             "description": "Core engine for Jtech PHP REST API applications (router, ORM, auth, middleware).",
             "support": {
                 "issues": "https://github.com/jauhar-software/jtech-php/issues",
-                "source": "https://github.com/jauhar-software/jtech-php/tree/v1.0.3"
+                "source": "https://github.com/jauhar-software/jtech-php/tree/v1.1.2"
             },
-            "time": "2026-12-30T16:56:23+00:00"
+            "time": "2026-12-30T17:26:16+00:00"
         },
         {
             "name": "nesbot/carbon",

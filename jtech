@@ -80,6 +80,31 @@ if (in_array($command, $migrateCommands, true)) {
     exit($exitCode);
 }
 
+// Perintah schedule diteruskan ke script console schedule.php di core engine.
+if (in_array($command, ['schedule:run', 'schedule:list'], true)) {
+    $scheduleScriptCandidates = [
+        __DIR__ . '/vendor/jauhar/jtech/src/Console/schedule.php',
+        __DIR__ . '/package/src/Console/schedule.php',
+        __DIR__ . '/src/Console/schedule.php',
+    ];
+    $scheduleScript = null;
+    foreach ($scheduleScriptCandidates as $candidate) {
+        if (is_file($candidate)) {
+            $scheduleScript = $candidate;
+            break;
+        }
+    }
+    if ($scheduleScript === null) {
+        echo $red("[ERROR] Script schedule tidak ditemukan. Jalankan: composer install\n");
+        exit(1);
+    }
+
+    $forwardedArgs = array_map('escapeshellarg', $args);
+    $cmd = PHP_BINARY . ' ' . escapeshellarg($scheduleScript) . ' ' . implode(' ', $forwardedArgs);
+    passthru($cmd, $exitCode);
+    exit($exitCode);
+}
+
 try {
     switch ($command) {
 
@@ -610,6 +635,8 @@ try {
             echo "  " . $cyan('make:controller') . "       Buat class Controller baru\n";
             echo "  " . $cyan('env:check') . "             Validasi kelengkapan file .env\n";
             echo "\nUtilitas:\n";
+            echo "  " . $green('schedule:run') . "          Jalankan event terjadwal yang due (opsi: --force)\n";
+            echo "  " . $green('schedule:list') . "         Daftar event dari app/Schedule/schedule.php\n";
             echo "  " . $green('serve') . "                 Jalankan PHP dev server (opsi: --host=, --port=)\n";
             echo "  " . $yellow('key:generate') . "          Generate APP_KEY di file .env (opsi: --show)\n";
             echo "  " . $cyan('log:tail') . "              Lihat 20 baris log terakhir (opsi: --lines=50)\n";

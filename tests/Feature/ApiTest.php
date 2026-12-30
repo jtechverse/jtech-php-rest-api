@@ -190,6 +190,52 @@ final class ApiTest extends TestCase
         self::assertNotEmpty($budiId);
     }
 
+    public function testScheduleCommands(): void
+    {
+        [$exitCode, $output] = self::runCli(['schedule:list']);
+        self::assertSame(0, $exitCode, $output);
+        self::assertStringContainsString('tokens:prune-expired', $output);
+        self::assertStringContainsString('rate-limits:prune', $output);
+        self::assertStringContainsString('0 3 * * *', $output);
+
+        // --force menjalankan semua event walau bukan jam due-nya:
+        // prune token, prune rate-limit, dan command `cache:clear`.
+        [$exitCode, $output] = self::runCli(['schedule:run', '--force']);
+        self::assertSame(0, $exitCode, $output);
+        self::assertStringContainsString('tokens:prune-expired', $output);
+        self::assertStringContainsString('rate-limits:prune', $output);
+        self::assertStringContainsString('cache:clear-expired', $output);
+    }
+
+    /**
+     * @param  array<int, string>  $cliArgs
+     * @return array{0: int, 1: string}
+     */
+    private static function runCli(array $cliArgs): array
+    {
+        $process = proc_open(
+            array_merge([PHP_BINARY, self::$root . '/jtech'], $cliArgs),
+            [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ],
+            $pipes,
+            self::$root,
+            self::processEnv(),
+        );
+
+        self::assertNotFalse($process, 'Gagal menjalankan CLI: ' . implode(' ', $cliArgs));
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($process);
+
+        return [$exitCode, $stdout . $stderr];
+    }
+
     /**
      * @return array{0: int, 1: array|null}
      */

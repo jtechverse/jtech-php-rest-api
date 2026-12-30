@@ -126,6 +126,33 @@ php jtech db:seed [--class=NamaSeeder]
 php jtech key:generate | env:check | log:tail | cache:clear
 ```
 
+## Jadwal (Schedule)
+
+Tugas berkala didefinisikan di `app/Schedule/schedule.php` memakai
+`Jtech\Schedule\Scheduler` dari core engine (callable PHP atau command CLI,
+helper `everyMinutes()`, `hourlyAt()`, `dailyAt('03:00')`, `weeklyOn()`,
+`monthlyOn()`, `weekdays()`, atau ekspresi cron langsung).
+
+```bash
+php jtech schedule:list          # daftar event + cron + status due
+php jtech schedule:run           # jalankan event yang due sekarang
+php jtech schedule:run --force   # paksa semua event (abaikan dedupe per menit)
+```
+
+Contoh bawaan: `tokens:prune-expired` (hapus Bearer token kedaluwarsa,
+tiap hari 03:00), `rate-limits:prune` (tiap jam menit :15), dan
+`cache:clear-expired` (command `cache:clear`, tiap hari 04:00).
+
+Di production, panggil `schedule:run` **tiap menit** lewat cron sistem —
+dedupe per menit di core mencegah eksekusi ganda bila pemanggilan tumpang-tindih:
+
+```cron
+* * * * * cd /path/ke/project && php jtech schedule:run >> /dev/null 2>&1
+```
+
+Di Windows (Laragon/XAMPP), buat Task Scheduler yang menjalankan
+`php jtech schedule:run` tiap menit dengan working directory folder project.
+
 ## Test & CI
 
 ```bash
