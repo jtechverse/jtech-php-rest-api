@@ -1,0 +1,12 @@
+/vendor/
+.env
+/package/
+.phpunit.result.cache
+
+/storage/cache/*
+!/storage/cache/.gitignore
+/storage/logs/*
+!/storage/logs/.gitignore
+/storage/*.sqlite
+*.log
+*.sqlite

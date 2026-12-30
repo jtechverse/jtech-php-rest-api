@@ -1,0 +1,623 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    exit("Jtech CLI hanya dapat dijalankan melalui terminal.\n");
+}
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Jtech\Support\Env;
+
+$envFile = __DIR__ . '/.env';
+if (file_exists($envFile)) {
+    Env::load($envFile);
+}
+
+use Jtech\Database\Connection;
+use Jtech\Database\Seeder;
+use Jtech\Http\Route;
+
+if (!defined('ROOTPATH')) {
+    define('ROOTPATH', __DIR__);
+}
+
+// Konfigurasi database sama dengan web: dari config/db_connection.php (.env).
+$dbConnectionFile = __DIR__ . '/config/db_connection.php';
+if (is_file($dbConnectionFile)) {
+    $dbConfig = require $dbConnectionFile;
+    if (is_array($dbConfig) && $dbConfig !== []) {
+        $dbDefault = isset($dbConfig['default']) ? 'default' : (string) array_key_first($dbConfig);
+        Connection::configure($dbConfig, default: $dbDefault);
+    }
+}
+
+$green  = fn(string $s) => "\033[32m{$s}\033[0m";
+$yellow = fn(string $s) => "\033[33m{$s}\033[0m";
+$red    = fn(string $s) => "\033[31m{$s}\033[0m";
+$cyan   = fn(string $s) => "\033[36m{$s}\033[0m";
+$bold   = fn(string $s) => "\033[1m{$s}\033[0m";
+
+$args = array_slice($argv, 1);
+$command = $args[0] ?? 'help';
+$seedersPath = __DIR__ . '/database/seeders';
+
+// Daftar perintah yang diteruskan langsung ke migrate.php
+$migrateCommands = [
+    'migrate',
+    'rollback',
+    'fresh',
+    'status',
+    'make:migration',
+    'make:model',
+];
+
+if (in_array($command, $migrateCommands, true)) {
+    // Script migrasi ada di core engine (package jauhar/jtech).
+    $migrateScriptCandidates = [
+        __DIR__ . '/vendor/jauhar/jtech/src/Console/migrate.php',
+        __DIR__ . '/package/src/Console/migrate.php',
+        __DIR__ . '/src/Console/migrate.php',
+    ];
+    $migrateScript = null;
+    foreach ($migrateScriptCandidates as $candidate) {
+        if (is_file($candidate)) {
+            $migrateScript = $candidate;
+            break;
+        }
+    }
+    if ($migrateScript === null) {
+        echo $red("[ERROR] Script migrasi tidak ditemukan. Jalankan: composer install\n");
+        exit(1);
+    }
+
+    // Teruskan seluruh argumen asli ke migrate.php
+    $forwardedArgs = array_map('escapeshellarg', $args);
+    $cmd = PHP_BINARY . ' ' . escapeshellarg($migrateScript) . ' ' . implode(' ', $forwardedArgs);
+    passthru($cmd, $exitCode);
+    exit($exitCode);
+}
+
+try {
+    switch ($command) {
+
+        case 'make:seeder':
+            $rawName = $args[1] ?? null;
+            if (!$rawName || str_starts_with($rawName, '--')) {
+                echo $red("[ERROR] Nama seeder wajib diisi.\n");
+                echo "Contoh: php jtech make:seeder UserSeeder\n";
+                exit(1);
+            }
+
+            $className = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $rawName)));
+            if (!str_ends_with($className, 'Seeder')) {
+                $className .= 'Seeder';
+            }
+
+            if (!is_dir($seedersPath)) {
+                mkdir($seedersPath, 0775, true);
+            }
+
+            $filePath = $seedersPath . DIRECTORY_SEPARATOR . "{$className}.php";
+            if (file_exists($filePath) && !in_array('--force', $args, true)) {
+                echo $red("[ERROR] Seeder '{$className}' sudah ada di {$filePath}\n");
+                exit(1);
+            }
+
+            $stub = <<<PHP
+            <?php
+
+            declare(strict_types=1);
+
+            namespace Database\Seeders;
+
+            use Jtech\Database\Seeder;
+
+            class {$className} extends Seeder
+            {
+                public function run(): void
+                {
+                    // Tulis logika insert / dummy data di sini...
+                }
+            }
+
+            PHP;
+
+            file_put_contents($filePath, $stub);
+            echo $green("✔ Seeder berhasil dibuat:") . " Database\\Seeders\\{$className}\n";
+            echo "  Lokasi: {$filePath}\n";
+            break;
+
+        case 'db:seed':
+            $className = 'DatabaseSeeder';
+            foreach ($args as $arg) {
+                if (str_starts_with($arg, '--class=')) {
+                    $className = substr($arg, strlen('--class='));
+                }
+            }
+
+            $filePath = $seedersPath . DIRECTORY_SEPARATOR . "{$className}.php";
+            if (!file_exists($filePath)) {
+                echo $red("[ERROR] File seeder tidak ditemukan: {$filePath}\n");
+                exit(1);
+            }
+
+            require_once $filePath;
+            $fqcn = str_contains($className, '\\') ? $className : "Database\\Seeders\\{$className}";
+
+            if (!class_exists($fqcn)) {
+                echo $red("[ERROR] Class '{$fqcn}' tidak ditemukan.\n");
+                exit(1);
+            }
+
+            /** @var Seeder $seeder */
+            $seeder = new $fqcn();
+            echo $bold("Menjalankan seeder [{$className}]...\n");
+            $seeder->run();
+            echo $green("✔ Seeding selesai.\n");
+            break;
+        case 'serve':
+            $host = '127.0.0.1';
+            $port = '8000';
+            $docRoot = is_dir(__DIR__ . '/public') ? __DIR__ . '/public' : __DIR__;
+
+            foreach ($args as $arg) {
+                if (str_starts_with($arg, '--host=')) {
+                    $host = substr($arg, strlen('--host='));
+                }
+                if (str_starts_with($arg, '--port=')) {
+                    $port = substr($arg, strlen('--port='));
+                }
+                if (str_starts_with($arg, '--docroot=')) {
+                    $docRoot = substr($arg, strlen('--docroot='));
+                }
+            }
+
+            echo $bold("Jtech Development Server berjalan di: ") . $green("http://{$host}:{$port}\n");
+            echo "Document Root: {$docRoot}\n";
+            echo $yellow("Tekan Ctrl+C untuk menghentikan server.\n\n");
+
+            $cmd = sprintf(
+                '%s -S %s:%s -t %s',
+                PHP_BINARY,
+                escapeshellarg($host),
+                escapeshellarg($port),
+                escapeshellarg($docRoot)
+            );
+            passthru($cmd, $exitCode);
+            exit($exitCode);
+
+        case 'key:generate':
+            $envPath = __DIR__ . '/.env';
+            $showOnly = in_array('--show', $args, true);
+            $newKey = 'base64:' . base64_encode(random_bytes(32));
+
+            if ($showOnly) {
+                echo $green($newKey) . "\n";
+                break;
+            }
+
+            if (!file_exists($envPath)) {
+                $envExample = __DIR__ . '/.env.example';
+                if (file_exists($envExample)) {
+                    copy($envExample, $envPath);
+                    echo $yellow("File .env dibuat dari .env.example\n");
+                } else {
+                    file_put_contents($envPath, "APP_KEY={$newKey}\n");
+                    echo $green("✔ File .env baru dibuat dengan APP_KEY:\n  {$newKey}\n");
+                    break;
+                }
+            }
+
+            $content = (string) file_get_contents($envPath);
+
+            if (preg_match('/^APP_KEY=.*$/m', $content)) {
+                $updated = preg_replace('/^APP_KEY=.*$/m', "APP_KEY={$newKey}", $content);
+            } else {
+                $updated = rtrim($content) . "\nAPP_KEY={$newKey}\n";
+            }
+
+            file_put_contents($envPath, $updated);
+            echo $green("✔ APP_KEY berhasil di-generate dan disimpan ke .env:\n  {$newKey}\n");
+            break;
+        case 'env:check':
+            echo $bold("Memeriksa konfigurasi .env...\n\n");
+
+            if (!file_exists($envFile)) {
+                echo $red("✘ File .env tidak ditemukan di: {$envFile}\n");
+                echo "  Jalankan: " . $cyan("php jtech key:generate") . " untuk membuatnya.\n";
+                exit(1);
+            }
+
+            // Daftar key penting yang dicek (bisa disesuaikan dengan kebutuhan project)
+            $requiredKeys = ['APP_KEY', 'DB_HOST', 'DB_DATABASE', 'DB_USERNAME'];
+            $result = Env::check($requiredKeys);
+
+            foreach ($requiredKeys as $key) {
+                if (in_array($key, $result['missing'], true)) {
+                    echo "  " . $red("✘ MISSING") . "  {$key}\n";
+                } elseif (in_array($key, $result['empty'], true)) {
+                    echo "  " . $yellow("! EMPTY  ") . "  {$key}\n";
+                } else {
+                    $val = Env::get($key);
+                    $display = in_array($key, ['APP_KEY', 'DB_PASSWORD'], true)
+                        ? substr((string) $val, 0, 12) . '...'
+                        : (is_bool($val) ? ($val ? 'true' : 'false') : (string) $val);
+                    echo "  " . $green("✔ OK     ") . "  {$key} = {$display}\n";
+                }
+            }
+
+            echo "\n";
+            if ($result['ok']) {
+                echo $green("✔ Semua environment variable wajib sudah lengkap!\n");
+            } else {
+                echo $red("✘ Ada konfigurasi .env yang belum lengkap.\n");
+                exit(1);
+            }
+            break;
+        case 'make:controller':
+            $rawName = $args[1] ?? null;
+
+            if (!$rawName || str_starts_with($rawName, '-')) {
+                echo $red("[ERROR] Nama controller wajib diisi.\n");
+                echo "Contoh: php jtech make:controller OrderController --api --model=Order\n";
+                exit(1);
+            }
+
+            // Parsing opsi
+            $isApi     = in_array('--api', $args, true) || in_array('--resource', $args, true);
+            $force     = in_array('--force', $args, true) || in_array('-f', $args, true);
+            $modelName = null;
+
+            foreach ($args as $arg) {
+                if (str_starts_with($arg, '--model=')) {
+                    $modelName = trim(substr($arg, strlen('--model=')));
+                    $isApi = true; // otomatis pakai template API CRUD jika --model diisi
+                }
+            }
+
+            // Dukung subfolder (contoh: Api/V1/Order -> namespace App\Controllers\Api\V1)
+            $normalized = str_replace('\\', '/', trim($rawName, '/\\'));
+            $parts      = array_filter(explode('/', $normalized));
+            $shortName  = array_pop($parts);
+
+            $className = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', (string) $shortName)));
+            if (!str_ends_with($className, 'Controller')) {
+                $className .= 'Controller';
+            }
+
+            $subNamespace = '';
+            $subDir       = '';
+            if (!empty($parts)) {
+                $cleanParts   = array_map(fn($p) => str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $p))), $parts);
+                $subNamespace = '\\' . implode('\\', $cleanParts);
+                $subDir       = '/' . implode('/', $cleanParts);
+            }
+
+            $namespace      = "App\\Controllers{$subNamespace}";
+            $controllersDir = __DIR__ . '/app/Controllers' . $subDir;
+
+            if (!is_dir($controllersDir)) {
+                mkdir($controllersDir, 0775, true);
+            }
+
+            $filePath = $controllersDir . DIRECTORY_SEPARATOR . "{$className}.php";
+
+            if (file_exists($filePath) && !$force) {
+                echo $red("[ERROR] Controller '{$className}' sudah ada di {$filePath}\n");
+                echo "Gunakan flag --force (-f) untuk menimpa file.\n";
+                exit(1);
+            }
+
+            if ($modelName !== null && $modelName !== '') {
+                $modelClass = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $modelName)));
+                $modelVar   = lcfirst($modelClass);
+
+                $stub = <<<PHP
+                <?php
+
+                declare(strict_types=1);
+
+                namespace {$namespace};
+
+                use App\Models\\{$modelClass};
+                use Jtech\Http\Request;
+                use Jtech\Http\Response;
+                use Jtech\Http\Validator;
+
+                class {$className}
+                {
+                    public function index(Request \$request): Response
+                    {
+                        \$perPage = (int) \$request->input('per_page', 15);
+                        \$page    = (int) \$request->input('page', 1);
+
+                        return Response::json(
+                            {$modelClass}::query()->orderBy('id', 'DESC')->paginate(\$perPage, \$page)
+                        );
+                    }
+
+                    public function show({$modelClass} \${$modelVar}): Response
+                    {
+                        return Response::success(\${$modelVar}->toArray());
+                    }
+
+                    public function store(Request \$request): Response
+                    {
+                        \$data = Validator::validateOrFail(\$request->all(), [
+                            // Tambahkan rules validasi di sini...
+                        ]);
+
+                        \${$modelVar} = {$modelClass}::create(\$data);
+                        return Response::created(\${$modelVar}->toArray(), '{$modelClass} berhasil dibuat');
+                    }
+
+                    public function update(Request \$request, {$modelClass} \${$modelVar}): Response
+                    {
+                        \$data = Validator::validateOrFail(\$request->all(), [
+                            // Tambahkan rules validasi di sini...
+                        ]);
+
+                        \${$modelVar}->update(\$data);
+                        return Response::success(\${$modelVar}->toArray(), '{$modelClass} berhasil diperbarui');
+                    }
+
+                    public function destroy({$modelClass} \${$modelVar}): Response
+                    {
+                        \${$modelVar}->delete();
+                        return Response::noContent();
+                    }
+                }
+
+                PHP;
+            } elseif ($isApi) {
+                $stub = <<<PHP
+                <?php
+
+                declare(strict_types=1);
+
+                namespace {$namespace};
+
+                use Jtech\Http\Request;
+                use Jtech\Http\Response;
+
+                class {$className}
+                {
+                    public function index(Request \$request): Response
+                    {
+                        return Response::success([]);
+                    }
+
+                    public function show(int|string \$id): Response
+                    {
+                        return Response::success(['id' => \$id]);
+                    }
+
+                    public function store(Request \$request): Response
+                    {
+                        return Response::created(\$request->all());
+                    }
+
+                    public function update(Request \$request, int|string \$id): Response
+                    {
+                        return Response::success(\$request->all(), 'Updated');
+                    }
+
+                    public function destroy(int|string \$id): Response
+                    {
+                        return Response::noContent();
+                    }
+                }
+
+                PHP;
+            } else {
+                $stub = <<<PHP
+                <?php
+
+                declare(strict_types=1);
+
+                namespace {$namespace};
+
+                use Jtech\Http\Request;
+                use Jtech\Http\Response;
+
+                class {$className}
+                {
+                    public function index(Request \$request): Response
+                    {
+                        return Response::success(['message' => '{$className} ready']);
+                    }
+                }
+
+                PHP;
+            }
+
+            file_put_contents($filePath, $stub);
+            echo $green("✔ Controller berhasil dibuat:") . " {$namespace}\\{$className}\n";
+            echo "  Lokasi: {$filePath}\n";
+            break;
+
+        case 'route:list':
+            $routesFile = __DIR__ . "/routes/api.php";
+            if (file_exists($routesFile)) {
+                require_once $routesFile;
+            } else {
+                echo $red("[ERROR] File routes tidak ditemukan di: {$routesFile}\n");
+                exit(1);
+            }
+
+            $routes = Route::getRoutes();
+            if (empty($routes)) {
+                echo $yellow("Tidak ada route yang terdaftar.\n");
+                break;
+            }
+
+            echo $bold("Daftar Route Terdaftar:\n\n");
+            printf("  %-14s | %-28s | %-18s | %s\n", 'METHOD', 'URI', 'NAME', 'ACTION');
+            echo '  ' . str_repeat('-', 90) . "\n";
+
+            foreach ($routes as $r) {
+                $methods = implode('|', $r['methods']);
+                $name = $r['name'] ?? '-';
+                $action = is_array($r['action'])
+                    ? (is_object($r['action'][0]) ? get_class($r['action'][0]) : $r['action'][0]) . '@' . $r['action'][1]
+                    : (is_string($r['action']) ? $r['action'] : 'Closure');
+
+                printf("  \033[32m%-14s\033[0m | %-28s | %-18s | %s\n", $methods, $r['uri'], $name, $action);
+            }
+            echo "\n";
+
+            break;
+        case 'log:tail':
+            $logsDir = \Jtech\Support\Logger::getPath();
+            $linesCount = 20;
+
+            foreach ($args as $arg) {
+                if (str_starts_with($arg, '--lines=')) {
+                    $linesCount = max(1, (int) substr($arg, strlen('--lines=')));
+                }
+            }
+
+            if (!is_dir($logsDir)) {
+                echo $yellow("Folder log belum ada di: {$logsDir}\n");
+                break;
+            }
+
+            $files = glob($logsDir . '/jtech-*.log') ?: [];
+            if (empty($files)) {
+                echo $yellow("Belum ada file log di: {$logsDir}\n");
+                break;
+            }
+
+            // Ambil file log terbaru (berdasarkan nama tanggal)
+            sort($files);
+            $latestFile = end($files);
+            $allLines = file($latestFile, FILE_IGNORE_NEW_LINES) ?: [];
+            $tailLines = array_slice($allLines, -$linesCount);
+
+            echo $bold("Menampilkan " . count($tailLines) . " baris terakhir dari ") . $cyan(basename($latestFile)) . ":\n\n";
+
+            foreach ($tailLines as $line) {
+                // Warnai label level log agar mudah dibaca
+                $line = str_replace('[ERROR]', $red('[ERROR]'), $line);
+                $line = str_replace('[WARNING]', $yellow('[WARNING]'), $line);
+                $line = str_replace('[INFO]', $green('[INFO]'), $line);
+                $line = str_replace('[DEBUG]', $cyan('[DEBUG]'), $line);
+                echo "  {$line}\n";
+            }
+            echo "\n";
+            break;
+
+        case 'log:clear':
+            $logsDir = \Jtech\Support\Logger::getPath();
+            if (!is_dir($logsDir)) {
+                echo $yellow("Folder log tidak ditemukan.\n");
+                break;
+            }
+
+            $files = glob($logsDir . '/*.log') ?: [];
+            if (empty($files)) {
+                echo $yellow("Tidak ada file log untuk dihapus.\n");
+                break;
+            }
+
+            $deleted = 0;
+            foreach ($files as $file) {
+                if (@unlink($file)) {
+                    $deleted++;
+                }
+            }
+
+            echo $green("✔ Berhasil menghapus {$deleted} file log di {$logsDir}\n");
+            break;
+        case 'cache:clear':
+            $cacheDir = __DIR__ . '/storage/cache/rate_limit';
+            $clearAll = in_array('--all', $args, true);
+
+            if (!is_dir($cacheDir)) {
+                echo $yellow("Folder cache belum ada di: {$cacheDir}\n");
+                break;
+            }
+
+            $files = glob($cacheDir . '/*.json') ?: [];
+            if (empty($files)) {
+                echo $yellow("Tidak ada file cache rate limit.\n");
+                break;
+            }
+
+            $now = time();
+            $deleted = 0;
+            $skipped = 0;
+
+            foreach ($files as $file) {
+                if ($clearAll) {
+                    if (@unlink($file)) {
+                        $deleted++;
+                    }
+                    continue;
+                }
+
+                $raw = @file_get_contents($file);
+                $data = $raw ? json_decode($raw, true) : null;
+
+                // Hapus jika file rusak/kosong atau waktu reset_at sudah lewat
+                if (!is_array($data) || !isset($data['reset_at']) || $now >= (int) $data['reset_at']) {
+                    if (@unlink($file)) {
+                        $deleted++;
+                    }
+                } else {
+                    $skipped++;
+                }
+            }
+            $rateDriver = strtolower((string) Env::get('RATE_LIMIT_DRIVER', 'file'));
+            if ($rateDriver === 'database') {
+                $connName = Env::get('RATE_LIMIT_CONNECTION', null);
+                $conn = Connection::get($connName);
+
+                if ($clearAll) {
+                    $stmt = $conn->query("DELETE FROM rate_limits");
+                } else {
+                    $stmt = $conn->query("DELETE FROM rate_limits WHERE reset_at <= ?", [time()]);
+                }
+
+                echo $green("✔ Cache rate limit di database dibersihkan:") . " {$stmt->rowCount()} baris dihapus.\n";
+                break;
+            }
+
+            echo $green("✔ Cache rate limit dibersihkan:") . " {$deleted} file dihapus";
+            if (!$clearAll && $skipped > 0) {
+                echo " ({$skipped} file masih aktif & dipertahankan)";
+            }
+            echo ".\n";
+            break;
+        case 'help':
+        default:
+            echo $bold("Jtech CLI Tool v1.0\n\n");
+            echo "Penggunaan:\n";
+            echo "  php jtech <perintah> [opsi]\n\n";
+            echo "Database & Migrasi:\n";
+            echo "  " . $green('migrate') . "               Menjalankan migrasi pending\n";
+            echo "  " . $cyan('rollback') . "              Membatalkan batch migrasi terakhir\n";
+            echo "  " . $red('fresh') . "                 Drop semua tabel & migrasi ulang\n";
+            echo "  " . $yellow('status') . "                Menampilkan status migrasi\n";
+            echo "  " . $green('db:seed') . "               Menjalankan seeder (opsi: --class=NamaSeeder)\n\n";
+            echo "Generator:\n";
+            echo "  " . $cyan('make:migration <nama>') . " Buat file migrasi baru\n";
+            echo "  " . $cyan('make:model <Nama>') . "     Buat class Model (opsi: -m, --table=<nama>)\n";
+            echo "  " . $cyan('make:seeder <Nama>') . "    Buat class Seeder baru\n";
+            echo "  " . $cyan('make:controller') . "       Buat class Controller baru\n";
+            echo "  " . $cyan('env:check') . "             Validasi kelengkapan file .env\n";
+            echo "\nUtilitas:\n";
+            echo "  " . $green('serve') . "                 Jalankan PHP dev server (opsi: --host=, --port=)\n";
+            echo "  " . $yellow('key:generate') . "          Generate APP_KEY di file .env (opsi: --show)\n";
+            echo "  " . $cyan('log:tail') . "              Lihat 20 baris log terakhir (opsi: --lines=50)\n";
+            echo "  " . $red('log:clear') . "             Hapus semua file log di storage/logs\n";
+            echo "  " . $cyan('cache:clear') . "           Hapus cache rate limit yang expired (opsi: --all)\n";
+            break;
+    }
+} catch (Throwable $e) {
+    fwrite(STDERR, $red("\n[ERROR] " . $e->getMessage() . "\n"));
+    exit(1);
+}
